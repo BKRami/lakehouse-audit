@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lakehouse-audit"
+version = "0.1.0"
+description = "Read-only cost audit for Databricks workspaces"
+requires-python = ">=3.11"
+dependencies = ["sqlglot>=30,<31"]
+
+[project.optional-dependencies]
+databricks = ["databricks-sql-connector>=4,<5"]
+demo = ["duckdb>=2,<3"]
+dev = ["duckdb>=2,<3", "pytest>=9"]
+
+[project.scripts]
+lakehouse-audit = "lakehouse_audit.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+lakehouse_audit = ["checks/*.sql"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
