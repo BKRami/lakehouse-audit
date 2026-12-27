@@ -1,7 +1,7 @@
 # Lakehouse audit
 
 A read-only cost and usage audit for Databricks. It runs nine checks on system tables and writes an
-HTML report plus a CSV of every finding.
+HTML report with ranked recommendations, plus a CSV of every finding.
 
 **Where money is wasted**
 
@@ -22,28 +22,125 @@ HTML report plus a CSV of every finding.
 | Most used tables | Which tables matter, and where should a new user look first? |
 | Query load by tool and user | Who and what generates the load? |
 
-## Try it on sample data
+The same audit runs in two ways: as a **Databricks App** with a dashboard, recommendations and
+downloadable reports, or from the **command line**.
+
+## Install as a Databricks App
+
+### What you need
+
+- A workspace with Unity Catalog and Databricks Apps enabled.
+- A SQL warehouse. A small one is enough to start.
+- Someone allowed to create apps, for steps 1 to 4.
+- An **account admin who is also a metastore admin**, for step 5.
+
+### What to change
+
+Only one file needs editing, with two values:
+
+| File | Value | Where to find it |
+|---|---|---|
+| `databricks.yml` | `host` | The address of the workspace in your browser, up to `.com` or `.net` |
+| `databricks.yml` | `warehouse_id` → `default` | **SQL Warehouses** > your warehouse > the ID next to its name |
+
+Leave `app.yaml` and `requirements.txt` as they are.
+
+### Credentials
+
+**There is no password or token to write in any file.**
+
+| Who signs in | How | What you do |
+|---|---|---|
+| You, to install | Browser sign-in through the Databricks CLI | Step 2 |
+| The app, to run the audit | Its own service principal. Databricks creates it and gives the app its credentials | Nothing |
+| The app, to read system tables | Read-only grants to that service principal | Step 5, by an admin |
+
+### Steps
+
+**1. Install the Databricks CLI** (macOS shown;
+[other systems](https://docs.databricks.com/aws/en/dev-tools/cli/install))
+
+```bash
+brew tap databricks/tap
+brew trust databricks/tap
+brew install databricks
+```
+
+**2. Sign in** with the same address as `host`. A browser window opens.
+
+```bash
+databricks auth login --host https://your-workspace.cloud.databricks.com
+```
+
+**3. Edit `databricks.yml`**: replace the two values marked `CHANGE ME`.
+
+**4. Create and start the app**, from this folder. The first command checks the file, the second
+creates the app and uploads the code, the third starts it.
+
+```bash
+databricks bundle validate
+databricks bundle deploy
+databricks bundle run lakehouse_audit
+```
+
+**5. Grant read access.** Open the app: its first page shows the exact SQL, already filled in with the
+app's ID. The admin copies it into the SQL editor and runs it. It covers nine system tables, read only.
+
+**6. Share it with a small group**: on the app's page, **Share** > choose the people > **Can use**.
+Everyone who can open the app sees the same results, including costs and user emails.
+
+**7. Run the audit**: choose the period and click **Run audit**. To see the app before the grants are
+done, click **Try with sample data**.
+
+### Without the command line
+
+1. Upload this folder to the workspace, without `.venv`, `reports` and `tests`.
+2. **Databricks Apps** > **Create app** > **Create a custom app**, and name it.
+3. Under **App resources**, add a **SQL warehouse** with **Can use**. Keep the key `sql-warehouse`.
+4. Create the app, then **Deploy** > **From workspace** and select the uploaded folder.
+5. Continue with step 5 above. `databricks.yml` is not used this way, so there is nothing to edit.
+
+### If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| "The audit could not run", with a permission message | Run the grants from step 5 |
+| "Did not run, so unknown" for some checks | One of the nine grants is missing, or that schema is not enabled |
+| The app does not start | On the app's page, check that the warehouse resource key is exactly `sql-warehouse`, then read **Logs** |
+| A check stops after 15 minutes | Choose a shorter period or a larger warehouse |
+
+### Update or remove
+
+To update, run the last two commands of step 4 again. To remove the app, run
+`databricks bundle destroy`. Results are kept in memory only and disappear when the app restarts, so download the reports you want to keep. A running app and the
+warehouse both cost money: stop the app when you are done.
+
+## Try it on your computer
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e '.[dev,databricks]'
-.venv/bin/lakehouse-audit demo
-.venv/bin/python -m pytest
+.venv/bin/pip install -e '.[dev,databricks,app]'
+.venv/bin/streamlit run app.py          # the app: click "Try with sample data"
+.venv/bin/lakehouse-audit demo          # the command line, on sample data
+.venv/bin/python -m pytest              # the tests
 ```
 
-## Run it on a real workspace
+## Run it from the command line on a real workspace
 
-1. An admin grants the audit identity `USE CATALOG` on `system`, plus `USE SCHEMA` and `SELECT` on
-   `system.billing`, `system.compute`, `system.lakeflow`, `system.query` and `system.access`, and **Can use** on one SQL warehouse.
-   Grant nothing else.
-2. Let the client review the exact queries: `lakehouse-audit show-sql`
-3. Set the connection. Without `DATABRICKS_TOKEN`, a browser sign-in opens.
+Install it first, with the first two commands of the previous section.
+
+1. Print the permissions to grant, and send them to the admin:
+   `.venv/bin/lakehouse-audit show-grants you@example.com`. Also ask for **Can use** on one warehouse.
+2. Print every query, for the client to review: `.venv/bin/lakehouse-audit show-sql`
+3. Set these in your terminal, not in a file. Both are in the warehouse's **Connection details** tab.
 
 ```bash
-export DATABRICKS_SERVER_HOSTNAME=...
-export DATABRICKS_HTTP_PATH=...
+export DATABRICKS_SERVER_HOSTNAME=your-workspace.cloud.databricks.com
+export DATABRICKS_HTTP_PATH=/sql/1.0/warehouses/your-warehouse-id
 .venv/bin/lakehouse-audit run --days 30 --tags team,env --discount 10
 ```
+
+A browser sign-in opens. Set `DATABRICKS_TOKEN` only if you cannot use the browser.
 
 Exit code 2 means at least one check could not run. The report marks it as unknown, not as clean.
 
@@ -59,7 +156,8 @@ Running the audit uses the client's SQL warehouse, which has a small cost of its
 
 ## Known limits
 
-- Tested on simulated data only. **Not yet run on a real Databricks workspace.**
+- Tested on simulated data only. **Neither the audit nor the app has run on a real Databricks
+  workspace yet**, and `databricks bundle validate` has not been run.
 - Costs are DBU list prices in USD, less `--discount`. Cloud machine costs on classic compute are not
   included.
 - Serverless compute and SQL warehouses are absent from the compute tables, so the first three checks

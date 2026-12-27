@@ -1,11 +1,13 @@
 """Writes the client-facing HTML report and a CSV of every finding."""
 
 import csv
+import io
 import json
 from html import escape
 from pathlib import Path
 
 from .audit import AuditResult, CheckResult
+from .recommendations import recommend
 
 COMMON = ("workspace_id", "resource_type", "resource_id", "resource_name", "owner", "cost",
           "estimated_saving")
@@ -90,6 +92,21 @@ def diagnosis(audit: AuditResult) -> str:
     return text
 
 
+def _recommendations(audit: AuditResult) -> str:
+    items = recommend(audit)
+    if not items:
+        return "<h2>Recommendations</h2><p>Nothing to recommend for this period.</p>"
+    body = "".join(
+        f"<tr><td>{r.priority}</td><td><b>{escape(r.title)}</b><br>{escape(r.why)}</td>"
+        f"<td>{escape(r.action)}<br><span class=\"muted\">Check: {escape(r.verify)}</span></td>"
+        f"<td>{r.effort}</td><td class=\"num\">"
+        f"{'–' if r.saving is None else money(r.saving)}</td></tr>" for r in items)
+    return ('<h2>Recommendations</h2><div class="scroll"><table><tr><th>Priority</th><th>What and why'
+            '</th><th>Action</th><th>Effort</th><th class="num">Estimated saving</th></tr>'
+            f'{body}</table></div><p class="muted">Savings on the same resource can overlap, so do not '
+            "add them up.</p>")
+
+
 def build_html(audit: AuditResult, demo: bool = False) -> str:
     s = audit.settings
     days = (s.end_date - s.start_date).days
@@ -117,8 +134,8 @@ def build_html(audit: AuditResult, demo: bool = False) -> str:
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Databricks cost audit</title><style>{STYLE}</style></head><body>
-<h1>Databricks cost audit</h1>
+<title>Databricks cost and usage audit</title><style>{STYLE}</style></head><body>
+<h1>Databricks cost and usage audit</h1>
 <p class="muted">{s.start_date} to {s.end_date} (end date excluded), {days} days</p>
 {warnings_html}
 <div class="cards">
@@ -132,6 +149,7 @@ def build_html(audit: AuditResult, demo: bool = False) -> str:
 <th class="num">Estimated avoidable</th><th>Confidence</th></tr>{summary}</table></div>
 <p class="muted">The headline counts only the largest saving per resource, so it can be lower than
 the sum of the checks.</p>
+{_recommendations(audit)}
 {"".join(_section(r) for r in audit.results)}
 <h2>How to read these numbers</h2>
 <ul>
@@ -154,16 +172,21 @@ def _csv_safe(value: object) -> object:
     return value
 
 
+def build_csv(audit: AuditResult) -> str:
+    handle = io.StringIO(newline="")
+    writer = csv.writer(handle)
+    writer.writerow(("check", *COMMON, "evidence"))
+    for result in audit.results:
+        for row in result.rows:
+            evidence = {k: v for k, v in row.items() if k not in COMMON}
+            writer.writerow([result.check.id, *(_csv_safe(row[c]) for c in COMMON),
+                             json.dumps(evidence, default=str)])
+    return handle.getvalue()
+
+
 def write_report(audit: AuditResult, folder: Path, demo: bool = False) -> tuple[Path, Path]:
     folder.mkdir(parents=True, exist_ok=True)
     html_path, csv_path = folder / "report.html", folder / "findings.csv"
     html_path.write_text(build_html(audit, demo), "utf-8")
-    with csv_path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.writer(handle)
-        writer.writerow(("check", *COMMON, "evidence"))
-        for result in audit.results:
-            for row in result.rows:
-                evidence = {k: v for k, v in row.items() if k not in COMMON}
-                writer.writerow([result.check.id, *(_csv_safe(row[c]) for c in COMMON),
-                                 json.dumps(evidence, default=str)])
+    csv_path.write_text(build_csv(audit), "utf-8", newline="")
     return html_path, csv_path

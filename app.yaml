@@ -1,0 +1,5 @@
+command: ['streamlit', 'run', 'app.py']
+env:
+  # The warehouse chosen when the app is installed. The resource key must be "sql-warehouse".
+  - name: 'DATABRICKS_WAREHOUSE_ID'
+    valueFrom: 'sql-warehouse'

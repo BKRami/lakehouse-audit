@@ -1,0 +1,35 @@
+# Installs the audit as a Databricks App. See README, "Install as a Databricks App".
+# Change the two values marked CHANGE ME. Never put a password or token in this file.
+bundle:
+  name: lakehouse-audit
+
+variables:
+  warehouse_id:
+    description: SQL warehouse that runs the audit queries. A small one is enough to start.
+    default: 'your-warehouse-id'  # CHANGE ME (2 of 2)
+
+sync:
+  exclude:
+    - tests/**
+    - reports/**
+    - .venv/**
+
+resources:
+  apps:
+    lakehouse_audit:
+      name: lakehouse-audit
+      description: Read-only cost and usage audit
+      source_code_path: .
+      resources:
+        - name: sql-warehouse
+          sql_warehouse:
+            id: ${var.warehouse_id}
+            permission: CAN_USE
+
+targets:
+  customer:
+    default: true
+    mode: production
+    workspace:
+      host: https://your-workspace.cloud.databricks.com  # CHANGE ME (1 of 2)
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}

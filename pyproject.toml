@@ -10,9 +10,10 @@ requires-python = ">=3.11"
 dependencies = ["sqlglot>=30,<31"]
 
 [project.optional-dependencies]
-databricks = ["databricks-sql-connector>=4,<5"]
+databricks = ["databricks-sql-connector>=4,<5", "databricks-sdk"]
+app = ["streamlit>=1.66,<2"]
 demo = ["duckdb>=2,<3"]
-dev = ["duckdb>=2,<3", "pytest>=9"]
+dev = ["duckdb>=2,<3", "pytest>=9", "pyyaml"]
 
 [project.scripts]
 lakehouse-audit = "lakehouse_audit.cli:main"

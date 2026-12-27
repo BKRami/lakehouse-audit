@@ -81,6 +81,7 @@ class AuditResult:
     settings: Settings
     totals: list[Row]
     results: list[CheckResult]
+    daily: list[Row] = field(default_factory=list)
 
     @property
     def total_cost(self) -> float:
@@ -117,13 +118,17 @@ def _clean(row: Row) -> Row:
     return {k: float(v) if type(v).__name__ == "Decimal" else v for k, v in row.items()}
 
 
-def run_audit(run_query: RunQuery, settings: Settings) -> AuditResult:
+def run_audit(run_query: RunQuery, settings: Settings,
+              on_progress: Callable[[str, float], None] = lambda title, done: None) -> AuditResult:
+    on_progress("Spend", 0.0)
     totals = [_clean(row) for row in run_query(render("totals", settings))]
+    daily = [_clean(row) for row in run_query(render("daily_spend", settings))]
     results = []
-    for check in CHECKS:
+    for number, check in enumerate(CHECKS, start=1):
+        on_progress(check.title, number / (len(CHECKS) + 1))
         sql = render(check.id, settings)
         try:
             results.append(CheckResult(check, [_clean(row) for row in run_query(sql)]))
         except Exception as error:  # one missing grant must not hide the other checks
             results.append(CheckResult(check, error=str(error).splitlines()[0]))
-    return AuditResult(settings, totals, results)
+    return AuditResult(settings, totals, results, daily)

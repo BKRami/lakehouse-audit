@@ -56,3 +56,14 @@ def ensure_read_only(sql: str) -> exp.Select:
         if reads_system and any(e.is_star for e in select.expressions):
             raise UnsafeQueryError("SELECT * is not allowed on system tables")
     return query
+
+
+def grant_sql(principal: str) -> str:
+    """The smallest set of grants the audit needs: nine tables, read only."""
+    if not principal or "`" in principal or "\n" in principal:
+        raise ValueError("invalid principal name")
+    schemas = sorted({table.rsplit(".", 1)[0] for table in ALLOWED_TABLES})
+    lines = ["GRANT USE CATALOG ON CATALOG system"]
+    lines += [f"GRANT USE SCHEMA ON SCHEMA {schema}" for schema in schemas]
+    lines += [f"GRANT SELECT ON TABLE {table}" for table in sorted(ALLOWED_TABLES)]
+    return "\n".join(f"{line} TO `{principal}`;" for line in lines)

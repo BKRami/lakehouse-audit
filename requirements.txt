@@ -1,0 +1,6 @@
+# Installed by Databricks Apps (Python 3.11). Exact versions, so every customer gets what was tested.
+databricks-sdk==0.180.0
+databricks-sql-connector==4.11.0
+duckdb==2.0.1
+sqlglot==30.41.0
+streamlit==1.66.1
