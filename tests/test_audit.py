@@ -6,7 +6,7 @@ from lakehouse_audit.audit import CHECKS, render, run_audit
 from lakehouse_audit.cli import main
 from lakehouse_audit.demo import AP, DAY, END, JOBS, START, DemoWorkspace, sample_workspace
 from lakehouse_audit.readonly import UnsafeQueryError, ensure_read_only
-from lakehouse_audit.report import build_html, write_report
+from lakehouse_audit.report import build_html, diagnosis, write_report
 from lakehouse_audit.settings import Settings
 
 SETTINGS = Settings(START, END)
@@ -179,6 +179,93 @@ def test_healthy_cancelled_and_notebook_runs_are_ignored(ws):
     assert audit(ws)[1]["failed_runs"] == []
 
 
+# --- Power BI and usage ---
+
+STAR = ["m.s.a", "m.s.b", "m.s.c"]
+
+
+def test_sample_usage_matches_hand_calculation():
+    # The w-bi warehouse cost 5000 x 0.22 = 1100, shared over 50 units of work: 22 per unit.
+    result, rows = audit(sample_workspace())
+    cost = {r["resource_id"]: r["cost"] for r in rows["powerbi_reports"]}
+    assert cost == pytest.approx({"report-1": 264, "report-2": 264, "report-3": 264,
+                                  "report-4": 88, "pbi-sales": 110})
+    [join] = rows["repeated_joins"]
+    assert (join["queries"], join["users"], join["powerbi_reports"]) == (36, 2, 3)
+    assert join["cost"] == pytest.approx(792)
+    assert join["resource_name"] == "prod.sales.customers + prod.sales.orders + prod.sales.products"
+    top = rows["most_used_tables"][0]
+    assert (top["resource_id"], top["reads"], top["users"]) == ("prod.sales.orders", 42, 4)
+    assert top["cost"] == pytest.approx(792 + 110 + 110)
+    assert sum(r["cost"] for r in rows["query_load"]) == pytest.approx(1100)
+    assert diagnosis(result) == (
+        "Power BI cost $990 in Databricks over 30 days. 4 identified reports account for $880 of it. "
+        "3 of them keep combining the same tables: "
+        "prod.sales.customers + prod.sales.orders + prod.sales.products.")
+
+
+def test_usage_checks_never_claim_a_saving():
+    result, _ = audit(sample_workspace())
+    assert result.combined_saving == pytest.approx(3971.36, abs=0.01)
+
+
+def test_cost_stays_with_its_own_warehouse_and_day(ws):
+    ws.price("SQL", "1.00")
+    other_day = datetime(2026, 11, 12)
+    ws.usage("SQL", "SQL", 10, warehouse="w1")
+    ws.usage("SQL", "SQL", 50, warehouse="w2")
+    ws.usage("SQL", "SQL", 7, warehouse="w1", at=other_day)
+    ws.query(["m.s.a"], report="r1", warehouse="w1", work_ms=1)
+    ws.query(["m.s.a"], report="r2", warehouse="w1", work_ms=3)
+    ws.query(["m.s.a"], report="r3", warehouse="w2")
+    ws.query(["m.s.a"], report="r4", warehouse="w1", at=other_day)
+    cost = {r["resource_id"]: r["cost"] for r in audit(ws)[1]["powerbi_reports"]}
+    assert cost == pytest.approx({"r1": 2.5, "r2": 7.5, "r3": 50, "r4": 7})
+
+
+def test_powerbi_without_report_id_is_shown_as_unidentified(ws):
+    ws.query(["m.s.a"], user="old-odbc")
+    ws.query(["m.s.a"], tool="Tableau")
+    result, rows = audit(ws)
+    [row] = rows["powerbi_reports"]
+    assert (row["resource_type"], row["resource_id"]) == ("powerbi_unidentified", "old-odbc")
+    assert "No query carried a report ID" in build_html(result)
+
+
+def test_repeated_joins_ignores_rare_single_table_and_write_queries(ws):
+    ws.query(STAR, times=9)
+    ws.query(["m.s.a"], times=20)
+    ws.query(["m.s.a", "m.s.b"], times=20, target="m.gold.t", tool="dbt")
+    assert audit(ws)[1]["repeated_joins"] == []
+    ws.query(list(reversed(STAR)))  # same tables in another order is the same combination
+    assert [r["queries"] for r in audit(ws)[1]["repeated_joins"]] == [10]
+
+
+def test_tables_behind_views_and_system_tables_are_not_counted(ws):
+    ws.query(["m.s.view"])
+    ws.query(["m.s.hidden"], direct=False)
+    ws.query(["system.billing.usage"])
+    assert [r["resource_id"] for r in audit(ws)[1]["most_used_tables"]] == ["m.s.view"]
+
+
+def test_table_reads_do_not_depend_on_query_history(ws):
+    ws.query(["m.s.a"])
+    ws.db.execute("UPDATE access.table_lineage SET statement_id = NULL")  # classic cluster
+    [row] = audit(ws)[1]["most_used_tables"]
+    assert (row["reads"], row["cost"], row["powerbi_reports"]) == (1, None, 0)
+
+
+def test_queries_outside_a_warehouse_are_counted_without_a_cost(ws):
+    ws.query(["m.s.a"], warehouse=None, tool="Notebook")
+    [row] = audit(ws)[1]["query_load"]
+    assert (row["resource_type"], row["queries"], row["cost"]) == ("other_compute", 1, None)
+
+
+def test_no_powerbi_traffic_gives_no_diagnosis(ws):
+    ws.query(["m.s.a"], tool="Tableau")
+    assert diagnosis(audit(ws)[0]) == ""
+
+
 # --- combining and reporting ---
 
 def test_overlapping_savings_are_not_added_together(ws):
@@ -229,8 +316,12 @@ def test_every_query_is_read_only(check_id):
     "CREATE TABLE x AS SELECT * FROM system.billing.usage",
     "INSERT INTO x SELECT * FROM system.billing.usage",
     "SELECT * FROM main.sales.customers",
-    "SELECT * FROM system.query.history",
+    "SELECT user_name FROM system.access.audit",
     "WITH usage AS (SELECT * FROM main.hr.salaries) SELECT * FROM usage",
+    "SELECT statement_text FROM system.query.history",
+    "SELECT q.STATEMENT_TEXT FROM system.query.history AS q",
+    "SELECT * FROM system.query.history",
+    "SELECT q.* FROM system.query.history AS q",
     "GRANT SELECT ON TABLE system.billing.usage TO someone",
     "not sql at all",
 ])

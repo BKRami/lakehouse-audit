@@ -42,7 +42,7 @@ def _cell(name: str, value: object) -> str:
 
 def _table(result: CheckResult) -> str:
     rows = result.rows[:MAX_ROWS]
-    always = {"cost"} if result.check.id == "untagged_spend" else {"cost", "estimated_saving"}
+    always = {"cost", "estimated_saving"} if result.check.saves else {"cost"}
     evidence = [n for n in rows[0] if n not in COMMON]
     names = [n for n in (*FIRST, *evidence, *LAST) if n in always or any(row[n] is not None for row in rows)]
     numeric = {n for n in names if n in ("cost", "estimated_saving")
@@ -68,6 +68,28 @@ def _section(result: CheckResult) -> str:
             f"{_table(result)}")
 
 
+def diagnosis(audit: AuditResult) -> str:
+    """One sentence a manager can repeat, or nothing when no Power BI traffic was found."""
+    rows = {r.check.id: r.rows for r in audit.results}
+    powerbi = rows["powerbi_reports"]
+    if not powerbi:
+        return ""
+    days = (audit.settings.end_date - audit.settings.start_date).days
+    total = sum(row["cost"] or 0 for row in powerbi)
+    reports = [row for row in powerbi if row["resource_type"] == "powerbi_report"]
+    known = sum(row["cost"] or 0 for row in reports)
+    text = f"Power BI cost {money(total)} in Databricks over {days} days."
+    if not reports:
+        return text + " No query carried a report ID, so the cost cannot be split by report yet."
+    count = len({row["resource_id"] for row in reports})
+    text += f" {count} identified report{'s' if count > 1 else ''} account for {money(known)} of it."
+    shared = max(rows["repeated_joins"], key=lambda r: r["powerbi_reports"], default=None)
+    if shared and shared["powerbi_reports"] > 1:
+        text += (f" {shared['powerbi_reports']} of them keep combining the same tables: "
+                 f"{shared['resource_name']}.")
+    return text
+
+
 def build_html(audit: AuditResult, demo: bool = False) -> str:
     s = audit.settings
     days = (s.end_date - s.start_date).days
@@ -85,9 +107,11 @@ def build_html(audit: AuditResult, demo: bool = False) -> str:
         f"<tr><td>{escape(r.check.title)}</td>"
         + ('<td class="num">–</td><td class="num">did not run</td><td>–</td></tr>' if r.error else
            f'<td class="num">{len(r.rows)}</td><td class="num">'
-           + ("visibility only" if r is untagged else money(r.saving))
+           + ("visibility only" if not r.check.saves else money(r.saving))
            + f"</td><td>{r.check.confidence}</td></tr>")
         for r in audit.results)
+    finding = diagnosis(audit)
+    finding_html = f"<p><b>{escape(finding)}</b></p>" if finding else ""
     untagged_value = "unknown" if untagged.error else money(untagged.cost)
     price_basis = (f"list price less {s.discount_pct:g}%" if s.discount_pct else "list price")
     return f"""<!DOCTYPE html>
@@ -103,6 +127,7 @@ def build_html(audit: AuditResult, demo: bool = False) -> str:
 <span class="muted">over {days} days{share}</span></div>
 <div class="card">Untagged<b>{untagged_value}</b><span class="muted">no clear owner</span></div>
 </div>
+{finding_html}
 <div class="scroll"><table><tr><th>Check</th><th class="num">Findings</th>
 <th class="num">Estimated avoidable</th><th>Confidence</th></tr>{summary}</table></div>
 <p class="muted">The headline counts only the largest saving per resource, so it can be lower than
@@ -113,7 +138,7 @@ the sum of the checks.</p>
 <li>Savings are estimates to test, not guarantees. Compare the same workload before and after.</li>
 <li>Costs cover Databricks units only. On classic compute, the cloud provider's machine costs come
 on top and are not included.</li>
-<li>Compute checks do not cover serverless compute or SQL warehouses, and only see clusters in the
+<li>Cluster and job checks do not cover serverless compute or SQL warehouses, and only see clusters in the
 region where the audit ran.</li>
 <li>Only system metadata was read: no business tables, notebooks or query text.</li>
 <li>Thresholds: idle below {s.idle_cpu_pct:g}% CPU for more than {s.idle_grace_minutes} minutes;

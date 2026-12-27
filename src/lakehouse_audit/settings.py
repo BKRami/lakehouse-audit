@@ -17,6 +17,7 @@ class Settings:
     oversized_pct: float = 40.0
     target_util_pct: float = 70.0
     min_active_minutes: int = 60
+    min_repeats: int = 10
     required_tags: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -26,8 +27,8 @@ class Settings:
             raise ValueError("discount must be between 0 and 100")
         if not 0 < self.idle_cpu_pct < self.oversized_pct < self.target_util_pct <= 100:
             raise ValueError("thresholds must satisfy 0 < idle < oversized < target <= 100")
-        if self.idle_grace_minutes < 0 or self.min_active_minutes < 1:
-            raise ValueError("minute settings must be positive")
+        if self.idle_grace_minutes < 0 or self.min_active_minutes < 1 or self.min_repeats < 1:
+            raise ValueError("minute and repeat settings must be positive")
         for tag in self.required_tags:
             if not _TAG_NAME.fullmatch(tag):
                 raise ValueError(f"unsupported tag name: {tag!r}")
@@ -47,5 +48,6 @@ class Settings:
             "oversized_pct": repr(float(self.oversized_pct)),
             "target_util_pct": repr(float(self.target_util_pct)),
             "min_active_minutes": str(int(self.min_active_minutes)),
+            "min_repeats": str(int(self.min_repeats)),
             "tag_gap": gap,
         }

@@ -6,6 +6,7 @@ WITH priced_usage AS (
     u.sku_name,
     u.cloud,
     u.usage_unit,
+    u.usage_date,
     u.usage_end_time,
     u.billing_origin_product,
     u.custom_tags,

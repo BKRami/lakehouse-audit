@@ -15,8 +15,13 @@ ALLOWED_TABLES = frozenset(
         "system.lakeflow.jobs",
         "system.lakeflow.job_run_timeline",
         "system.lakeflow.job_task_run_timeline",
+        "system.query.history",
+        "system.access.table_lineage",
     }
 )
+
+# These can contain business data, such as a customer name in a filter.
+PRIVATE_COLUMNS = frozenset({"statement_text", "query_parameters", "error_message"})
 
 
 class UnsafeQueryError(ValueError):
@@ -40,4 +45,14 @@ def ensure_read_only(sql: str) -> exp.Select:
         name = ".".join(part.name for part in table.parts)
         if name not in ALLOWED_TABLES and name not in cte_names:
             raise UnsafeQueryError(f"table is not on the allowlist: {name}")
+    for identifier in query.find_all(exp.Identifier):
+        if identifier.name.lower() in PRIVATE_COLUMNS:
+            raise UnsafeQueryError(f"private column is not allowed: {identifier.name}")
+    for select in query.find_all(exp.Select):
+        source = select.args.get("from_")
+        reads_system = any(t.catalog == "system" for t in
+                           ([source.this] if source else []) + [j.this for j in select.args.get("joins") or []]
+                           if isinstance(t, exp.Table))
+        if reads_system and any(e.is_star for e in select.expressions):
+            raise UnsafeQueryError("SELECT * is not allowed on system tables")
     return query

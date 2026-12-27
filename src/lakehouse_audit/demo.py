@@ -18,6 +18,7 @@ AP, JOBS = "PREMIUM_ALL_PURPOSE_COMPUTE", "PREMIUM_JOBS_COMPUTE"
 
 SCHEMA = """
 CREATE SCHEMA billing; CREATE SCHEMA compute; CREATE SCHEMA lakeflow;
+CREATE SCHEMA query; CREATE SCHEMA access;
 CREATE TABLE billing.usage (workspace_id VARCHAR, sku_name VARCHAR, cloud VARCHAR,
   usage_unit VARCHAR, usage_end_time TIMESTAMP, usage_date DATE, billing_origin_product VARCHAR,
   custom_tags MAP(VARCHAR, VARCHAR), usage_quantity DECIMAL(38,18), record_type VARCHAR,
@@ -38,12 +39,20 @@ CREATE TABLE lakeflow.job_run_timeline (workspace_id VARCHAR, job_id VARCHAR, ru
   period_end_time TIMESTAMP);
 CREATE TABLE lakeflow.job_task_run_timeline (workspace_id VARCHAR, job_id VARCHAR,
   compute_ids VARCHAR[], period_start_time TIMESTAMP, period_end_time TIMESTAMP);
+CREATE TABLE query.history (workspace_id VARCHAR, statement_id VARCHAR,
+  compute STRUCT(type VARCHAR, warehouse_id VARCHAR), executed_by VARCHAR,
+  client_application VARCHAR, total_duration_ms BIGINT, total_task_duration_ms BIGINT,
+  start_time TIMESTAMP, query_tags MAP(VARCHAR, VARCHAR));
+CREATE TABLE access.table_lineage (workspace_id VARCHAR, source_table_full_name VARCHAR,
+  source_table_catalog VARCHAR, target_table_full_name VARCHAR, created_by VARCHAR,
+  event_date DATE, event_id VARCHAR, statement_id VARCHAR, direct_access BOOLEAN);
 """
 
 
 class DemoWorkspace:
     def __init__(self) -> None:
         self.db = duckdb.connect()
+        self.statements = 0
         self.db.execute("ATTACH ':memory:' AS demo; USE demo;" + SCHEMA)
 
     def price(self, sku: str, value: str, start: datetime = datetime(2026, 1, 1),
@@ -90,6 +99,26 @@ class DemoWorkspace:
         start = DAY + timedelta(minutes=first_minute)
         self.db.execute("INSERT INTO lakeflow.job_task_run_timeline VALUES (?, ?, ?, ?, ?)",
                         [WS, job_id, [cluster_id], start, start + timedelta(minutes=minutes)])
+
+    def query(self, tables: list[str], *, user: str = "ana@example.com", tool: str = "Power BI",
+              report: str | None = None, pbi_workspace: str | None = None,
+              warehouse: str | None = "w-bi", work_ms: int = 1000, times: int = 1,
+              target: str | None = None, direct: bool = True, at: datetime = DAY) -> None:
+        tags = {"@@powerbi_report_id": report, "@@powerbi_workspace_id": pbi_workspace}
+        tags = {name: value for name, value in tags.items() if value}
+        for _ in range(times):
+            self.statements += 1
+            statement = f"s-{self.statements}"
+            self.db.execute(
+                "INSERT INTO query.history VALUES (?, ?, {'type': ?, 'warehouse_id': ?::VARCHAR}, "
+                "?, ?, ?, ?, ?, MAP(?::VARCHAR[], ?::VARCHAR[]))",
+                [WS, statement, "WAREHOUSE" if warehouse else "SERVERLESS_COMPUTE", warehouse, user,
+                 tool, work_ms, work_ms, at, list(tags), list(tags.values())])
+            for table in tables:
+                self.db.execute(
+                    "INSERT INTO access.table_lineage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [WS, table, table.split(".")[0], target, user, at.date(), f"e-{statement}",
+                     statement, direct])
 
     @property
     def runner(self) -> RunQuery:
@@ -140,4 +169,12 @@ def sample_workspace() -> DemoWorkspace:
         ws.usage(JOBS, "JOBS", dbus, job="503", run=run, tags={"team": "supply"})
 
     ws.usage("PREMIUM_SQL_COMPUTE", "SQL", 5000, warehouse="w-bi")
+
+    # Three reports rebuild the same join, one uses its own table, one refresh has no report ID.
+    star = ["prod.sales.customers", "prod.sales.orders", "prod.sales.products"]
+    for number, user in ((1, "ana@example.com"), (2, "ben@example.com"), (3, "ana@example.com")):
+        ws.query(star, report=f"report-{number}", pbi_workspace="pbi-sales", user=user, times=12)
+    ws.query(["prod.finance.budget"], report="report-4", pbi_workspace="pbi-finance", times=4)
+    ws.query(["prod.sales.orders"], pbi_workspace="pbi-sales", user="svc-powerbi", work_ms=5000)
+    ws.query(["prod.sales.orders"], tool="Databricks SQL Editor", user="carl@example.com", times=5)
     return ws

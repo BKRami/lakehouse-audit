@@ -19,6 +19,7 @@ class Check:
     action: str
     confidence: str
     limits: str
+    saves: bool = True  # False: shows where money or usage is, without claiming a saving
 
 
 CHECKS = (
@@ -34,10 +35,27 @@ CHECKS = (
           "Assumes nobody was using the cluster interactively while the job ran."),
     Check("untagged_spend", "Untagged spend",
           "Enforce tags with compute policies so every cost has an owner.", "High",
-          "A visibility gap, not a saving."),
+          "A visibility gap, not a saving.", saves=False),
     Check("failed_runs", "Failed and repeated runs",
           "Fix the most expensive failing jobs first, then review their retry settings.", "High",
           "Runs on all-purpose clusters are counted but have no cost attributed by billing."),
+    Check("powerbi_reports", "Power BI reports",
+          "Start with the most expensive reports. Move connections to the ADBC driver so every "
+          "report can be identified.", "Medium",
+          "Warehouse cost is shared out by compute work, idle time included. Import refreshes, ODBC "
+          "connections and gateway traffic carry no report ID.", saves=False),
+    Check("repeated_joins", "Repeated table combinations",
+          "Review the top combinations as candidates for one shared gold table.", "Medium",
+          "Shows which tables are combined, not the join keys. The cost is what these queries cost "
+          "today, not what a gold table would save.", saves=False),
+    Check("most_used_tables", "Most used tables",
+          "Document and certify these tables first, and point new users to them.", "High",
+          "Lineage misses some reads. A query on several tables counts its full cost for each, so "
+          "do not add this column up.", saves=False),
+    Check("query_load", "Query load by tool and user",
+          "Talk to the heaviest users first, and check each tool uses the right warehouse.", "High",
+          "Covers SQL warehouses and serverless compute, not classic clusters. Only warehouse "
+          "queries have a cost.", saves=False),
 )
 
 
@@ -87,6 +105,7 @@ def render(check_id: str, settings: Settings) -> str:
     folder = files(__package__) / "checks"
     sql = (folder / f"{check_id}.sql").read_text("utf-8")
     sql = sql.replace("{priced_usage}", (folder / "_priced_usage.sql").read_text("utf-8").rstrip())
+    sql = sql.replace("{query_cost}", (folder / "_query_cost.sql").read_text("utf-8").rstrip())
     for name, value in settings.sql_values().items():
         sql = sql.replace("{" + name + "}", value)
     ensure_read_only(sql)
